@@ -1,5 +1,131 @@
-Зібрано та проаналізовано дані, які відображають динаміку створення акаунтів, активність користувачів за листами (відправлення, відкриття, переходи), 
-а також проведено оцінку поведінки в категоріях, таких як інтервал відправлення, верифікація акаунтів і статус підписки. 
-Дані дозволяють порівнювати активність між країнами, визначати ключові ринки, сегментувати користувачів за різними параметрами.
+-- обчислюємо кількість акаунтів по даті
+with account_metrics AS(
+  SELECT
+  s.date AS date,
+  sp.country AS country,
+  ac.send_interval AS send_interval,
+  ac.is_verified AS is_verified,
+  ac.is_unsubscribed,
+  COUNT(DISTINCT acs.account_id) AS account_cnt
+FROM `DA.account_session` acs
+JOIN `DA.account` ac
+ON acs.account_id = ac.id
+JOIN `DA.session_params` sp
+ON acs.ga_session_id = sp.ga_session_id
+JOIN `DA.session` s
+ON acs.ga_session_id = s.ga_session_id
+GROUP BY 1, 2, 3, 4,5
+),
+-- обчислюємо кількість відправлених/відкритих/відвідуваних листів
+email_metrics AS(
+  SELECT
+    DATE_ADD(s.date, INTERVAL es.sent_date DAY)  AS date,
+    sp.country AS country,
+    ac.send_interval AS send_interval,
+    ac.is_verified AS is_verified,
+    ac.is_unsubscribed,
+    COUNT(DISTINCT es.id_message) as sent_msg,
+    COUNT(DISTINCT eo.id_message) as open_msg,
+    COUNT(DISTINCT ev.id_message) as visit_msg
+  FROM `DA.account` ac
+  JOIN `DA.email_sent`es
+  ON ac.id = es.id_account
+  Left JOIN `DA.email_open`eo
+  ON es.id_message = eo.id_message
+  left JOIN `DA.email_visit`ev
+  ON es.id_message = ev.id_message
+  JOIN `DA.account_session` acs
+  ON es.id_account = acs.account_id
+  JOIN `DA.session_params` sp
+  ON acs.ga_session_id = sp.ga_session_id
+  JOIN `DA.session` s
+  ON acs.ga_session_id = s.ga_session_id
+  GROUP by 1,2,3,4,5
+),
+-- об'єднуємо параметри по имейлам та аккаунтам
+total_count AS(
+  SELECT
+  date,
+  country,
+  send_interval,
+  is_verified,
+  is_unsubscribed,
+  account_cnt,
+  0 AS sent_msg,
+  0 AS open_msg,
+  0 AS visit_msg
+  FROM account_metrics acm
 
-https://docs.google.com/document/d/1wa1Y1KfbYlwkZOgoaeCd5LcaokH1tqQvnzmNucrqfM8/edit?tab=t.0
+
+  UNION ALL
+
+
+  SELECT
+  date,
+  country,
+  send_interval,
+  is_verified,
+  is_unsubscribed,
+  0 AS account_cnt,
+  sent_msg,
+  open_msg,
+  visit_msg
+  FROM email_metrics em
+),
+-- групуємо об'єднані параметри по країні
+merged_metrics AS(
+  SELECT
+  date,
+  country,
+  send_interval,
+  is_verified,
+  is_unsubscribed,
+  SUM(account_cnt) AS account_cnt,
+  SUM(sent_msg) AS sent_msg,
+  SUM (open_msg) AS open_msg,
+  SUM (visit_msg) AS visit_msg
+  FROM total_count
+  GROUP BY 1,2,3,4,5
+),
+-- підраховуємо загальну кількість аккаунтів та листів по країні
+total_country_cnt AS (
+  SELECT
+  country,
+  SUM(account_cnt) as total_country_account_cnt,
+  SUM(sent_msg) as total_country_sent_cnt
+  FROM merged_metrics  
+  GROUP by country
+),
+-- ранжуємо кількість аккаунтів
+rank_total AS (
+  SELECT
+  DISTINCT
+  country,
+  DENSE_RANK () OVER (Order by total_country_account_cnt DESC) AS rank_total_country_account_cnt,
+  DENSE_RANK () OVER (Order by total_country_sent_cnt DESC) AS rank_total_country_sent_cnt
+  FROM total_country_cnt
+)
+
+
+SELECT
+  mm.date,
+  mm.country,
+  mm.send_interval,
+  mm.is_verified,
+  mm.is_unsubscribed,
+  mm.account_cnt,
+  tcc.total_country_account_cnt,
+  mm.sent_msg,
+  mm.open_msg,
+  mm.visit_msg,
+  tcc.total_country_account_cnt,
+  tcc.total_country_sent_cnt,
+  rt.rank_total_country_account_cnt,
+  rt.rank_total_country_sent_cnt
+  FROM merged_metrics mm
+  JOIN rank_total rt
+  ON mm.country = rt.country
+  JOIN total_country_cnt tcc
+  ON mm.country = tcc.country
+  WHERE  rank_total_country_account_cnt <= 10 OR rank_total_country_sent_cnt <= 10
+
